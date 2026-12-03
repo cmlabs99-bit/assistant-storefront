@@ -61,7 +61,8 @@ export function CheckoutPage() {
     const parsed = CheckoutSchema.safeParse(input);
     if (!parsed.success) {
       const next: FieldErrors = {};
-      for (const issue of parsed.error.issues) next[issue.path[issue.path.length - 1] as string] = issue.message;
+      for (const issue of parsed.error.issues)
+        next[issue.path[issue.path.length - 1] as string] = issue.message;
       setErrors(next);
       return;
     }
@@ -69,11 +70,17 @@ export function CheckoutPage() {
     setSubmitting(true);
     try {
       const order = await api.checkout(parsed.data);
+
+      // Store the credential for viewing this order in the current browser session.
+      // Never include the access key in the URL.
+      sessionStorage.setItem(`storefront:order-access:${order.id}`, idempotencyKey);
+
       reset();
       navigate(`/orders/${order.id}`, { replace: true });
     } catch (err) {
       if (err instanceof ApiRequestError) {
-        if (err.code === 'OUT_OF_STOCK') setSubmitError('An item in your cart just sold out. Please review your cart.');
+        if (err.code === 'OUT_OF_STOCK')
+          setSubmitError('An item in your cart just sold out. Please review your cart.');
         else if (err.code === 'CART_EMPTY') setSubmitError('Your cart is empty.');
         else setSubmitError(err.message);
       } else {

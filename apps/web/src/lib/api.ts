@@ -79,7 +79,11 @@ export const api = {
   checkout(input: CheckoutInput) {
     return request<Order>('/orders', { method: 'POST', body: JSON.stringify(input) });
   },
-  getOrder(orderId: string) {
-    return request<Order>(`/orders/${orderId}`);
+  getOrder(orderId: string, accessKey: string) {
+    return request<Order>(`/orders/${encodeURIComponent(orderId)}`, {
+      headers: {
+        'X-Order-Access-Key': accessKey,
+      },
+    });
   },
 };

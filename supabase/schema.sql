@@ -2,6 +2,11 @@
 -- Run this in the Supabase SQL editor (or psql against any Postgres 14+).
 -- Money is stored as integer cents. Never use floating point for currency.
 
+-- IMPORTANT:
+-- After applying this baseline schema, execute:
+-- supabase/migrations/20261203_checkout_idempotency.sql
+-- This installs the updated checkout behavior and RPC permissions.
+
 create extension if not exists "pgcrypto";
 
 -- ---------- Products ----------

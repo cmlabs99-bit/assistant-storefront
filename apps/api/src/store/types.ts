@@ -24,7 +24,12 @@ export interface Store {
    * second one. Throws ConflictError('CART_EMPTY' | 'OUT_OF_STOCK').
    */
   checkout(input: CheckoutInput): Promise<Order>;
-  getOrder(orderId: string): Promise<Order | null>;
+  /**
+   * Retrieves an order only when its access key matches.
+   * The checkout idempotency key acts as the access key
+   * for this demonstration application.
+   */
+  getOrder(orderId: string, accessKey: string): Promise<Order | null>;
 
   /** Liveness check for /health. */
   ping(): Promise<void>;

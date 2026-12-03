@@ -9,7 +9,19 @@ export function OrderPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.getOrder(orderId).then(setOrder).catch((e: Error) => setError(e.message));
+    const accessKey = sessionStorage.getItem(`storefront:order-access:${orderId}`);
+
+    if (!accessKey) {
+      setError(
+        'Order access is unavailable in this browser session. Please return to the storefront.',
+      );
+      return;
+    }
+
+    api
+      .getOrder(orderId, accessKey)
+      .then(setOrder)
+      .catch((e: Error) => setError(e.message));
   }, [orderId]);
 
   if (error) return <main className="container error">{error}</main>;
@@ -36,10 +48,15 @@ export function OrderPage() {
           <strong className="price">{formatCents(order.subtotalCents)}</strong>
         </div>
         <p className="muted" style={{ fontSize: 13 }}>
-          Shipping to {order.shippingAddress.line1}, {order.shippingAddress.city}, {order.shippingAddress.region}{' '}
-          {order.shippingAddress.postalCode}, {order.shippingAddress.country}
+          Shipping to {order.shippingAddress.line1}, {order.shippingAddress.city},{' '}
+          {order.shippingAddress.region} {order.shippingAddress.postalCode},{' '}
+          {order.shippingAddress.country}
         </p>
-        <Link to="/" className="btn secondary block" style={{ display: 'block', textAlign: 'center' }}>
+        <Link
+          to="/"
+          className="btn secondary block"
+          style={{ display: 'block', textAlign: 'center' }}
+        >
           Continue shopping
         </Link>
       </div>

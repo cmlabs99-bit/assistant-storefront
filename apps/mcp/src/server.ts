@@ -17,7 +17,13 @@
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { formatCents, type Cart, type Order, type Product, type ProductListResponse } from '@storefront/shared';
+import {
+  formatCents,
+  type Cart,
+  type Order,
+  type Product,
+  type ProductListResponse,
+} from '@storefront/shared';
 import { z } from 'zod';
 
 const API = process.env.STOREFRONT_API_URL ?? 'http://localhost:4000';
@@ -48,7 +54,12 @@ function fail(e: unknown): ToolResult {
   const err = e as { code?: string; message?: string };
   return {
     isError: true,
-    content: [{ type: 'text', text: JSON.stringify({ error: { code: err.code ?? 'UNKNOWN', message: err.message } }) }],
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify({ error: { code: err.code ?? 'UNKNOWN', message: err.message } }),
+      },
+    ],
   };
 }
 
@@ -80,7 +91,8 @@ server.tool(
       const summary =
         r.items.length === 0
           ? 'No products matched.'
-          : `${r.total} match(es). Showing ${r.items.length}:\n` + r.items.map((p) => `• ${describeProduct(p)}`).join('\n');
+          : `${r.total} match(es). Showing ${r.items.length}:\n` +
+            r.items.map((p) => `• ${describeProduct(p)}`).join('\n');
       return ok(summary, r);
     } catch (e) {
       return fail(e);
@@ -191,7 +203,10 @@ server.tool(
   'Place an order for a cart. Confirm the customer details and shipping address with the user BEFORE calling this. Pass a fresh UUID as idempotencyKey; reuse the same key if you need to retry the same order.',
   {
     cartId: z.string().uuid(),
-    idempotencyKey: z.string().uuid().describe('A UUID you generate; reuse it on retry to avoid duplicate orders'),
+    idempotencyKey: z
+      .string()
+      .uuid()
+      .describe('A UUID you generate; reuse it on retry to avoid duplicate orders'),
     customer: z.object({ name: z.string().min(1).max(120), email: z.string().email() }),
     shippingAddress: z.object({
       line1: z.string().min(1).max(200),
@@ -218,10 +233,17 @@ server.tool(
 server.tool(
   'get_order',
   'Look up an order by id.',
-  { orderId: z.string().uuid() },
-  async ({ orderId }) => {
+  {
+    orderId: z.string().uuid(),
+    accessKey: z.string().uuid().describe('The idempotency key used when this order was created'),
+  },
+  async ({ orderId, accessKey }) => {
     try {
-      const o = await call<Order>(`/orders/${orderId}`);
+      const o = await call<Order>(`/orders/${orderId}`, {
+        headers: {
+          'X-Order-Access-Key': accessKey,
+        },
+      });
       return ok(`Order ${o.number}: ${o.status}, subtotal ${formatCents(o.subtotalCents)}.`, o);
     } catch (e) {
       return fail(e);

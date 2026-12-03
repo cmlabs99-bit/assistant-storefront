@@ -134,11 +134,16 @@ describe('carts', () => {
   it('validates the add-to-cart body', async () => {
     const app = makeApp();
     const cart = (await request(app).post('/carts')).body;
-    const res = await request(app).post(`/carts/${cart.id}/lines`).send({ productId: 'nope', quantity: 0 });
+    const res = await request(app)
+      .post(`/carts/${cart.id}/lines`)
+      .send({ productId: 'nope', quantity: 0 });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('VALIDATION_ERROR');
     expect(res.body.error.details).toEqual(
-      expect.arrayContaining([expect.objectContaining({ path: 'productId' }), expect.objectContaining({ path: 'quantity' })]),
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'productId' }),
+        expect.objectContaining({ path: 'quantity' }),
+      ]),
     );
   });
 
@@ -155,7 +160,8 @@ describe('checkout', () => {
     const kettle = (await request(app).get('/products/pour-over-kettle')).body;
     await request(app).post(`/carts/${cart.id}/lines`).send({ productId: kettle.id, quantity: 2 });
 
-    const res = await request(app).post('/orders').send(validCheckout(cart.id));
+    const accessKey = randomUUID();
+    const res = await request(app).post('/orders').send(validCheckout(cart.id, accessKey));
     expect(res.status).toBe(201);
     expect(res.body.number).toMatch(/^SF-\d{4}-\d{6}$/);
     expect(res.body.status).toBe('confirmed');
@@ -174,7 +180,9 @@ describe('checkout', () => {
     const after = await request(app).get(`/carts/${cart.id}`);
     expect(after.body.lines).toEqual([]);
 
-    const fetched = await request(app).get(`/orders/${res.body.id}`);
+    const fetched = await request(app)
+      .get(`/orders/${res.body.id}`)
+      .set('X-Order-Access-Key', accessKey);
     expect(fetched.status).toBe(200);
     expect(fetched.body.id).toBe(res.body.id);
   });
@@ -228,5 +236,129 @@ describe('checkout', () => {
       .send('{"cartId": ');
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('INVALID_JSON');
+  });
+
+  it('rejects order retrieval without an access key', async () => {
+    const app = makeApp();
+    const cart = (await request(app).post('/carts')).body;
+    const product = (await request(app).get('/products/pour-over-kettle')).body;
+
+    await request(app).post(`/carts/${cart.id}/lines`).send({ productId: product.id, quantity: 1 });
+
+    const accessKey = randomUUID();
+
+    const checkout = await request(app).post('/orders').send(validCheckout(cart.id, accessKey));
+
+    expect(checkout.status).toBe(201);
+
+    const missingKey = await request(app).get(`/orders/${checkout.body.id}`);
+
+    expect(missingKey.status).toBe(404);
+    expect(missingKey.body.error.code).toBe('NOT_FOUND');
+
+    const wrongKey = await request(app)
+      .get(`/orders/${checkout.body.id}`)
+      .set('X-Order-Access-Key', randomUUID());
+
+    expect(wrongKey.status).toBe(404);
+
+    const correctKey = await request(app)
+      .get(`/orders/${checkout.body.id}`)
+      .set('X-Order-Access-Key', accessKey);
+
+    expect(correctKey.status).toBe(200);
+    expect(correctKey.body.id).toBe(checkout.body.id);
+  });
+  it('rejects an access key belonging to a different order', async () => {
+    const app = makeApp();
+    const product = (await request(app).get('/products/pour-over-kettle')).body;
+
+    async function createOrder() {
+      const cart = (await request(app).post('/carts')).body;
+
+      await request(app)
+        .post(`/carts/${cart.id}/lines`)
+        .send({ productId: product.id, quantity: 1 });
+
+      const accessKey = randomUUID();
+
+      const response = await request(app).post('/orders').send(validCheckout(cart.id, accessKey));
+
+      expect(response.status).toBe(201);
+
+      return { orderId: response.body.id, accessKey };
+    }
+
+    const first = await createOrder();
+    const second = await createOrder();
+
+    const unauthorized = await request(app)
+      .get(`/orders/${first.orderId}`)
+      .set('X-Order-Access-Key', second.accessKey);
+
+    expect(unauthorized.status).toBe(404);
+
+    const authorized = await request(app)
+      .get(`/orders/${first.orderId}`)
+      .set('X-Order-Access-Key', first.accessKey);
+
+    expect(authorized.status).toBe(200);
+  });
+  it('rejects reuse of an idempotency key with different checkout details', async () => {
+    const app = makeApp();
+    const product = (await request(app).get('/products/pour-over-kettle')).body;
+
+    const cart = (await request(app).post('/carts')).body;
+
+    await request(app).post(`/carts/${cart.id}/lines`).send({ productId: product.id, quantity: 1 });
+
+    const key = randomUUID();
+    const originalInput = validCheckout(cart.id, key);
+
+    const first = await request(app).post('/orders').send(originalInput);
+
+    expect(first.status).toBe(201);
+
+    // A legitimate retry must still return the existing order.
+    const retry = await request(app).post('/orders').send(originalInput);
+
+    expect(retry.status).toBe(201);
+    expect(retry.body.id).toBe(first.body.id);
+
+    // The same key cannot be reused with different customer details.
+    const conflictingInput = {
+      ...originalInput,
+      customer: {
+        name: 'Different Customer',
+        email: 'different@example.com',
+      },
+    };
+
+    const conflicting = await request(app).post('/orders').send(conflictingInput);
+
+    expect(conflicting.status).toBe(409);
+    expect(conflicting.body.error.code).toBe('IDEMPOTENCY_CONFLICT');
+  });
+});
+
+describe('rate limiting', () => {
+  it('limits excessive checkout attempts but keeps health available', async () => {
+    const app = makeApp();
+
+    for (let i = 1; i <= 20; i++) {
+      const response = await request(app).post('/orders').send({});
+
+      expect(response.status).toBe(400);
+    }
+
+    const limited = await request(app).post('/orders').send({});
+
+    expect(limited.status).toBe(429);
+    expect(limited.body.error.code).toBe('RATE_LIMITED');
+
+    const health = await request(app).get('/health');
+
+    expect(health.status).toBe(200);
+    expect(health.body.status).toBe('ok');
   });
 });
