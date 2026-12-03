@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, type RequestHandler } from 'express';
 import { z } from 'zod';
 import { CheckoutSchema } from '@storefront/shared';
 import { NotFoundError } from '../lib/errors.js';
@@ -7,11 +7,11 @@ import type { Store } from '../store/index.js';
 
 const UUID = z.string().uuid();
 
-export function ordersRouter(store: Store): Router {
+export function ordersRouter(store: Store, checkoutLimiter: RequestHandler): Router {
   const r = Router();
 
   // POST /orders — checkout a cart. Idempotent on body.idempotencyKey.
-  r.post('/', async (req, res, next) => {
+  r.post('/', checkoutLimiter, async (req, res, next) => {
     try {
       const input = parse(CheckoutSchema, req.body);
       const order = await store.checkout(input);
@@ -25,7 +25,13 @@ export function ordersRouter(store: Store): Router {
   r.get('/:orderId', async (req, res, next) => {
     try {
       const orderId = parse(UUID, req.params.orderId);
-      const order = await store.getOrder(orderId);
+      const accessKey = req.header('x-order-access-key');
+
+      if (!accessKey || !UUID.safeParse(accessKey).success) {
+        throw new NotFoundError('Order', orderId);
+      }
+
+      const order = await store.getOrder(orderId, accessKey);
       if (!order) throw new NotFoundError('Order', orderId);
       res.json(order);
     } catch (e) {

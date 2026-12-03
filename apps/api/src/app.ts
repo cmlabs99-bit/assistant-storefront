@@ -9,6 +9,7 @@ import { cartsRouter } from './routes/carts.js';
 import { ordersRouter } from './routes/orders.js';
 import { productsRouter } from './routes/products.js';
 import type { Store } from './store/index.js';
+import { createGeneralLimiter, createCheckoutLimiter } from './middleware/rateLimit.js';
 
 /**
  * Builds the Express app from a Store and Config. Kept separate from the
@@ -18,6 +19,9 @@ export function createApp(store: Store, config: Config): Express {
   const app = express();
   const logger = pino({ level: config.LOG_LEVEL });
 
+  const generalLimiter = createGeneralLimiter();
+  const checkoutLimiter = createCheckoutLimiter();
+
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
   app.use(helmet());
@@ -25,7 +29,7 @@ export function createApp(store: Store, config: Config): Express {
     cors({
       origin: config.corsOrigins,
       methods: ['GET', 'POST', 'PUT', 'DELETE'],
-      allowedHeaders: ['Content-Type'],
+      allowedHeaders: ['Content-Type', 'X-Order-Access-Key'],
     }),
   );
   app.use(express.json({ limit: '100kb' }));
@@ -43,13 +47,21 @@ export function createApp(store: Store, config: Config): Express {
       await store.ping();
       res.json({ status: 'ok', backend: config.STORE_BACKEND });
     } catch (e) {
-      res.status(503).json({ status: 'degraded', error: (e as Error).message });
+      logger.error({ err: e }, 'health check failed');
+      res.status(503).json({
+        status: 'degraded',
+        error: 'Database unavailable',
+      });
     }
   });
 
+  // Apply general rate limiting to public API endpoints.
+  // Keep /health outside the limiter for monitoring.
+  app.use(generalLimiter);
+
   app.use('/products', productsRouter(store));
   app.use('/carts', cartsRouter(store));
-  app.use('/orders', ordersRouter(store));
+  app.use('/orders', ordersRouter(store, checkoutLimiter));
 
   app.use((_req, res) => {
     res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found' } });
@@ -58,13 +70,24 @@ export function createApp(store: Store, config: Config): Express {
   const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     if (err instanceof AppError) {
       res.status(err.status).json({
-        error: { code: err.code, message: err.message, ...(err.details ? { details: err.details } : {}) },
+        error: {
+          code: err.code,
+          message: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        },
       });
       return;
     }
     // Malformed JSON from body-parser
-    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
-      res.status(400).json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON' } });
+    if (
+      err &&
+      typeof err === 'object' &&
+      'type' in err &&
+      (err as { type?: string }).type === 'entity.parse.failed'
+    ) {
+      res
+        .status(400)
+        .json({ error: { code: 'INVALID_JSON', message: 'Request body is not valid JSON' } });
       return;
     }
     req.log?.error({ err }, 'unhandled error');

@@ -48,7 +48,10 @@ export class SupabaseStore implements Store {
 
   async ping() {
     const { error } = await this.db.from('products').select('id', { head: true, count: 'exact' });
-    if (error) throw new AppError(503, 'DB_UNAVAILABLE', error.message);
+
+    if (error) {
+      throw new AppError(503, 'DB_UNAVAILABLE', 'Database unavailable');
+    }
   }
 
   async listProducts(query: ProductQuery) {
@@ -66,13 +69,21 @@ export class SupabaseStore implements Store {
   }
 
   async getProductById(id: string) {
-    const { data, error } = await this.db.from('products').select(PRODUCT_COLUMNS).eq('id', id).maybeSingle();
+    const { data, error } = await this.db
+      .from('products')
+      .select(PRODUCT_COLUMNS)
+      .eq('id', id)
+      .maybeSingle();
     if (error) throw dbError(error);
     return data ? toProduct(data as ProductRow) : null;
   }
 
   async getProductBySlug(slug: string) {
-    const { data, error } = await this.db.from('products').select(PRODUCT_COLUMNS).eq('slug', slug).maybeSingle();
+    const { data, error } = await this.db
+      .from('products')
+      .select(PRODUCT_COLUMNS)
+      .eq('slug', slug)
+      .maybeSingle();
     if (error) throw dbError(error);
     return data ? toProduct(data as ProductRow) : null;
   }
@@ -104,15 +115,17 @@ export class SupabaseStore implements Store {
       .eq('cart_id', cartId);
     if (linesError) throw dbError(linesError);
 
-    const materialized = (lines as unknown as { quantity: number; product: ProductRow }[]).map((l) => {
-      const product = toProduct(l.product);
-      return {
-        productId: product.id,
-        quantity: l.quantity,
-        product,
-        lineTotalCents: product.priceCents * l.quantity,
-      };
-    });
+    const materialized = (lines as unknown as { quantity: number; product: ProductRow }[]).map(
+      (l) => {
+        const product = toProduct(l.product);
+        return {
+          productId: product.id,
+          quantity: l.quantity,
+          product,
+          lineTotalCents: product.priceCents * l.quantity,
+        };
+      },
+    );
     return {
       id: cart.id,
       lines: materialized,
@@ -136,7 +149,10 @@ export class SupabaseStore implements Store {
     const next = Math.min(99, (existing?.quantity ?? 0) + quantity);
     const { error: upsertError } = await this.db
       .from('cart_lines')
-      .upsert({ cart_id: cartId, product_id: productId, quantity: next }, { onConflict: 'cart_id,product_id' });
+      .upsert(
+        { cart_id: cartId, product_id: productId, quantity: next },
+        { onConflict: 'cart_id,product_id' },
+      );
     if (upsertError) throw dbError(upsertError);
     await this.touchCart(cartId);
     return (await this.getCart(cartId))!;
@@ -147,12 +163,19 @@ export class SupabaseStore implements Store {
     if (!(await this.getProductById(productId))) throw new NotFoundError('Product', productId);
 
     if (quantity === 0) {
-      const { error } = await this.db.from('cart_lines').delete().eq('cart_id', cartId).eq('product_id', productId);
+      const { error } = await this.db
+        .from('cart_lines')
+        .delete()
+        .eq('cart_id', cartId)
+        .eq('product_id', productId);
       if (error) throw dbError(error);
     } else {
       const { error } = await this.db
         .from('cart_lines')
-        .upsert({ cart_id: cartId, product_id: productId, quantity }, { onConflict: 'cart_id,product_id' });
+        .upsert(
+          { cart_id: cartId, product_id: productId, quantity },
+          { onConflict: 'cart_id,product_id' },
+        );
       if (error) throw dbError(error);
     }
     await this.touchCart(cartId);
@@ -173,24 +196,41 @@ export class SupabaseStore implements Store {
       p_ship_country: input.shippingAddress.country,
     });
     if (error) {
-      if (error.message.includes('CART_EMPTY')) throw new ConflictError('CART_EMPTY', 'Cart has no items');
+      if (error.code === 'ZX002') {
+        throw new NotFoundError('Cart', input.cartId);
+      }
+      if (error.code === 'ZX001') {
+        throw new ConflictError(
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency key was already used for different checkout details',
+        );
+      }
+      if (error.message.includes('CART_EMPTY'))
+        throw new ConflictError('CART_EMPTY', 'Cart has no items');
       if (error.message.includes('OUT_OF_STOCK'))
         throw new ConflictError('OUT_OF_STOCK', 'One or more items are out of stock');
-      if (error.message.includes('foreign key') || error.code === '23503') throw new NotFoundError('Cart', input.cartId);
+      if (error.message.includes('foreign key') || error.code === '23503')
+        throw new NotFoundError('Cart', input.cartId);
       throw dbError(error);
     }
-    const order = await this.getOrder(data as string);
-    if (!order) throw new AppError(500, 'ORDER_READBACK_FAILED', 'Order was created but could not be read back');
+    const order = await this.getOrder(data as string, input.idempotencyKey);
+    if (!order)
+      throw new AppError(
+        500,
+        'ORDER_READBACK_FAILED',
+        'Order was created but could not be read back',
+      );
     return order;
   }
 
-  async getOrder(orderId: string): Promise<Order | null> {
+  async getOrder(orderId: string, accessKey: string): Promise<Order | null> {
     const { data: o, error } = await this.db
       .from('orders')
       .select(
         'id, number, status, customer_name, customer_email, ship_line1, ship_line2, ship_city, ship_region, ship_postal_code, ship_country, subtotal_cents, created_at',
       )
       .eq('id', orderId)
+      .eq('idempotency_key', accessKey)
       .maybeSingle();
     if (error) throw dbError(error);
     if (!o) return null;
@@ -214,15 +254,21 @@ export class SupabaseStore implements Store {
         postalCode: o.ship_postal_code,
         country: o.ship_country,
       },
-      lines: (lines as { product_id: string; name: string; unit_price_cents: number; quantity: number; line_total_cents: number }[]).map(
-        (l) => ({
-          productId: l.product_id,
-          name: l.name,
-          unitPriceCents: l.unit_price_cents,
-          quantity: l.quantity,
-          lineTotalCents: l.line_total_cents,
-        }),
-      ),
+      lines: (
+        lines as {
+          product_id: string;
+          name: string;
+          unit_price_cents: number;
+          quantity: number;
+          line_total_cents: number;
+        }[]
+      ).map((l) => ({
+        productId: l.product_id,
+        name: l.name,
+        unitPriceCents: l.unit_price_cents,
+        quantity: l.quantity,
+        lineTotalCents: l.line_total_cents,
+      })),
       subtotalCents: o.subtotal_cents,
       createdAt: o.created_at,
     };
@@ -235,11 +281,14 @@ export class SupabaseStore implements Store {
   }
 
   private async touchCart(cartId: string) {
-    const { error } = await this.db.from('carts').update({ updated_at: new Date().toISOString() }).eq('id', cartId);
+    const { error } = await this.db
+      .from('carts')
+      .update({ updated_at: new Date().toISOString() })
+      .eq('id', cartId);
     if (error) throw dbError(error);
   }
 }
 
-function dbError(e: { message: string; code?: string }): AppError {
-  return new AppError(500, 'DB_ERROR', e.message, e.code ? { code: e.code } : undefined);
+function dbError(_e: { message: string; code?: string }): AppError {
+  return new AppError(500, 'DB_ERROR', 'A database operation failed');
 }

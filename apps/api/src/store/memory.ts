@@ -13,6 +13,7 @@ export class MemoryStore implements Store {
   private carts = new Map<string, { lines: Map<string, number>; updatedAt: string }>();
   private orders = new Map<string, Order>();
   private ordersByKey = new Map<string, string>();
+  private orderCartIds = new Map<string, string>();
   private orderSeq = 0;
 
   constructor(seed: Product[] = defaultSeed()) {
@@ -79,7 +80,33 @@ export class MemoryStore implements Store {
 
   async checkout(input: CheckoutInput): Promise<Order> {
     const existing = this.ordersByKey.get(input.idempotencyKey);
-    if (existing) return this.orders.get(existing)!;
+
+    if (existing) {
+      const order = this.orders.get(existing)!;
+
+      const sameCart = this.orderCartIds.get(existing) === input.cartId;
+
+      const sameCustomer =
+        order.customer.name === input.customer.name &&
+        order.customer.email === input.customer.email;
+
+      const sameAddress =
+        order.shippingAddress.line1 === input.shippingAddress.line1 &&
+        (order.shippingAddress.line2 ?? '') === (input.shippingAddress.line2 ?? '') &&
+        order.shippingAddress.city === input.shippingAddress.city &&
+        order.shippingAddress.region === input.shippingAddress.region &&
+        order.shippingAddress.postalCode === input.shippingAddress.postalCode &&
+        order.shippingAddress.country === input.shippingAddress.country;
+
+      if (!sameCart || !sameCustomer || !sameAddress) {
+        throw new ConflictError(
+          'IDEMPOTENCY_CONFLICT',
+          'Idempotency key was already used for different checkout details',
+        );
+      }
+
+      return order;
+    }
 
     const cart = this.requireCart(input.cartId);
     if (cart.lines.size === 0) throw new ConflictError('CART_EMPTY', 'Cart has no items');
@@ -108,11 +135,19 @@ export class MemoryStore implements Store {
     };
     this.orders.set(order.id, order);
     this.ordersByKey.set(input.idempotencyKey, order.id);
+    this.orderCartIds.set(order.id, input.cartId);
+
     cart.lines.clear();
     return order;
   }
 
-  async getOrder(orderId: string) {
+  async getOrder(orderId: string, accessKey: string): Promise<Order | null> {
+    const authorizedOrderId = this.ordersByKey.get(accessKey);
+
+    if (authorizedOrderId !== orderId) {
+      return null;
+    }
+
     return this.orders.get(orderId) ?? null;
   }
 
